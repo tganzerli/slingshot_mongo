@@ -1,0 +1,91 @@
+name: ci
+
+# Builds the native library from source on every push (the pre-built copies in
+# lib/_native/ are produced by build-native and committed before a tag) and
+# checks it against both libmongoc series the pre-built copies link:
+#
+# - linux: libmongoc 1.x from Ubuntu 24.04, with a live MongoDB server, runs
+#   the whole suite. The runner is pinned: newer Ubuntu releases ship only
+#   libmongoc 2.x, which the Linux library does not link.
+# - macos: libmongoc 2.x from Homebrew. Hosted macOS runners cannot start
+#   service containers, so this job runs the tests that need no server.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  linux:
+    name: linux (libmongoc 1.x)
+    runs-on: ubuntu-24.04
+    services:
+      mongo:
+        image: mongo:8
+        env:
+          MONGO_INITDB_ROOT_USERNAME: root
+          MONGO_INITDB_ROOT_PASSWORD: "123"
+          MONGO_INITDB_DATABASE: teste
+        ports: ["27017:27017"]
+        options: >-
+          --health-cmd "mongosh --quiet -u root -p 123 --eval 'db.adminCommand({ping:1})'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DART_DB_CONNECTOR_MONGO_NATIVE_LIB_PATH: ${{ github.workspace }}/native/build/libnative_mongo.so
+      SLINGSHOT_MONGO_URI: mongodb://root:123@127.0.0.1:27017/?authSource=admin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: stable
+      - name: Install toolchain and libmongoc
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake build-essential pkg-config libmongoc-dev
+      - name: Build the native library
+        run: |
+          cmake -S native -B native/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build native/build --parallel
+      - name: Linked against libmongoc 1.x
+        run: ldd native/build/libnative_mongo.so | grep libmongoc-1.0
+      - run: dart pub get
+      - run: dart format --output=none --set-exit-if-changed .
+      - run: dart analyze --fatal-infos
+      - name: Load and ABI check
+        run: dart run tool/check_native.dart
+      - name: Tests against a live server
+        # --concurrency=1: suites create and drop their own collections in one shared database.
+        run: dart test --concurrency=1
+
+  macos:
+    name: macos (libmongoc 2.x)
+    runs-on: macos-latest
+    env:
+      DART_DB_CONNECTOR_MONGO_NATIVE_LIB_PATH: ${{ github.workspace }}/native/build/libnative_mongo.dylib
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: stable
+      - name: Install toolchain and libmongoc
+        run: brew install cmake pkg-config mongo-c-driver
+      - name: Build the native library
+        run: |
+          cmake -S native -B native/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build native/build --parallel
+      - name: Linked against libmongoc 2.x
+        run: otool -L native/build/libnative_mongo.dylib | grep libmongoc2
+      - run: dart pub get
+      - name: Load and ABI check
+        run: dart run tool/check_native.dart
+      - name: Tests that need no server
+        run: >-
+          dart test
+          test/bson_roundtrip_test.dart
+          test/bson_writer_differential_test.dart
+          test/native_exports_test.dart
+          test/startup_exception_redaction_test.dart
+          test/contract_conformance_test.dart

@@ -1,0 +1,26 @@
+# Public ABI of this library: the functions declared in include/mongo_pool.h, include/native_mongo.h.
+# The linker exports only these names (see CMakeLists.txt); everything else,
+# including the vendored Dart_*_DL copy, stays local. Adding a function to a
+# public header means adding it here too, or the binding's lookup fails at
+# load time; test/native_exports_test.dart checks this list against the build.
+mongo_pool_acquire
+mongo_pool_create
+mongo_pool_destroy
+mongo_pool_release
+mongo_pool_submit_command
+mongo_pool_submit_cursor_close
+mongo_pool_submit_cursor_next
+mongo_pool_submit_cursor_open
+mongo_pool_submit_delete_one
+mongo_pool_submit_find
+mongo_pool_submit_insert_many
+mongo_pool_submit_insert_one
+mongo_pool_submit_update_one
+native_mongo_abi_version
+native_mongo_clear_result
+native_mongo_init_dart_api
+native_mongo_last_error
+native_mongo_last_error_code
+native_mongo_poll_result
+native_mongo_result_data
+native_mongo_result_length

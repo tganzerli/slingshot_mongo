@@ -1,0 +1,114 @@
+name: build-native
+
+# Produces the pre-built native library that ships inside the package, so that
+# consumers on a supported platform need neither CMake nor a compiler. Four
+# platforms, one library each, landing in lib/_native/<platform>/, where the
+# resolver looks. The collected artifact is committed to the repository before
+# a version is tagged.
+#
+# The same four files also go to `slingshot_mongo_assets/native/<platform>/`
+# when the opt-in build-hook companion is released: its hook registers them as
+# code assets, so `dart build cli` bundles the library (bundle/lib/). The
+# layout per platform is identical; only the destination directory differs.
+#
+# Windows is absent by design: the native pool is built on POSIX threads.
+#
+# The library links DYNAMICALLY against libmongoc, so consumers install it
+# where their app runs: the Linux copies link libmongoc 1.x (Ubuntu 24.04, so
+# the x64 runner is pinned; newer releases ship only 2.x) and the macOS copies
+# link libmongoc 2.x (Homebrew). The Collect step fails on any other series.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            runner: ubuntu-24.04
+            ext: so
+            series: libmongoc-1.0
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+            ext: so
+            series: libmongoc-1.0
+          - platform: macos-arm64
+            runner: macos-latest
+            ext: dylib
+            series: libmongoc2
+          - platform: macos-x64
+            runner: macos-15-intel
+            ext: dylib
+            series: libmongoc2
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain and libmongoc (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake build-essential pkg-config libmongoc-dev
+
+      - name: Install toolchain and libmongoc (macOS)
+        if: runner.os == 'macOS'
+        run: brew install cmake pkg-config mongo-c-driver
+
+      - name: Build
+        run: |
+          cmake -S native -B native/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build native/build --parallel
+
+      - name: Collect
+        run: |
+          set -euo pipefail
+          DEST="lib/_native/${{ matrix.platform }}"
+          mkdir -p "$DEST"
+          cp "native/build/libnative_mongo.${{ matrix.ext }}" "$DEST/"
+          if [ "${{ runner.os }}" = "macOS" ]; then deps=$(otool -L "$DEST"/*); else deps=$(ldd "$DEST"/*); fi
+          echo "$deps"
+          echo "$deps" | grep -q "${{ matrix.series }}" || { echo "::error::expected ${{ matrix.series }}"; exit 1; }
+
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: stable
+
+      - name: Load and ABI check from lib/_native
+        # No override: the resolver must find the copy in lib/_native by package URI,
+        # exactly as a consumer's `dart run` would.
+        run: |
+          dart pub get
+          dart run tool/check_native.dart
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.platform }}
+          path: lib/_native/${{ matrix.platform }}/
+          if-no-files-found: error
+
+  collect:
+    name: collect all platforms
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: _native
+          pattern: native-*
+      - name: Flatten and verify
+        working-directory: _native
+        run: |
+          set -euo pipefail
+          for d in native-*; do mv "$d" "${d#native-}"; done
+          found=$(find . -type f \( -name '*.so' -o -name '*.dylib' \) | wc -l)
+          find . -type f | sort
+          [ "$found" -eq 4 ] || { echo "::error::expected 4 libraries, found $found"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-all-platforms
+          path: _native/
+          if-no-files-found: error

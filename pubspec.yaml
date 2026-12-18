@@ -1,0 +1,29 @@
+name: slingshot_mongo
+description: >
+  MongoDB driver for Dart backends: dart:ffi over libmongoc with a native
+  connection pool, async completion over Native Ports and zero-copy BSON.
+version: 0.1.0
+
+repository: https://github.com/tganzerli/slingshot_mongo
+
+topics:
+  - database
+  - mongodb
+  - nosql
+  - ffi
+
+platforms:
+  linux:
+  macos:
+
+environment:
+  sdk: ^3.6.0
+
+dependencies:
+  slingshot: ^1.0.7
+  ffi: ^2.1.0
+  meta: ^1.15.0
+
+dev_dependencies:
+  lints: ^4.0.0
+  test: ^1.25.0
