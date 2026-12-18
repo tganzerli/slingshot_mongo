@@ -14,8 +14,8 @@
 /// [Repository] from the contract package, which is the piece that
 /// generalises across stores.
 ///
-/// Requires `libnative_mongo`. A pre-built copy ships for Linux and macOS;
-/// to build it from `native/` in this package:
+/// Requires `libnative_mongo`. A pre-built copy ships for Linux (x64, arm64)
+/// and macOS (arm64); to build it from `native/` in this package:
 ///
 /// ```
 /// cmake -S native -B native/build && cmake --build native/build

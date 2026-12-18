@@ -1,17 +1,20 @@
 name: build-native
 
 # Produces the pre-built native library that ships inside the package, so that
-# consumers on a supported platform need neither CMake nor a compiler. Four
+# consumers on a supported platform need neither CMake nor a compiler. Three
 # platforms, one library each, landing in lib/_native/<platform>/, where the
 # resolver looks. The collected artifact is committed to the repository before
 # a version is tagged.
 #
-# The same four files also go to `slingshot_mongo_assets/native/<platform>/`
+# The same three files also go to `slingshot_mongo_assets/native/<platform>/`
 # when the opt-in build-hook companion is released: its hook registers them as
 # code assets, so `dart build cli` bundles the library (bundle/lib/). The
 # layout per platform is identical; only the destination directory differs.
 #
 # Windows is absent by design: the native pool is built on POSIX threads.
+# macOS on Intel is absent too: Homebrew no longer supports it (September
+# 2026) and builds mongo-c-driver from source there, which fails; consumers on
+# an Intel Mac build the library from native/.
 #
 # The library links DYNAMICALLY against libmongoc, so consumers install it
 # where their app runs: the Linux copies link libmongoc 1.x (Ubuntu 24.04, so
@@ -39,10 +42,6 @@ jobs:
             series: libmongoc-1.0
           - platform: macos-arm64
             runner: macos-latest
-            ext: dylib
-            series: libmongoc2
-          - platform: macos-x64
-            runner: macos-15-intel
             ext: dylib
             series: libmongoc2
     steps:
@@ -106,7 +105,7 @@ jobs:
           for d in native-*; do mv "$d" "${d#native-}"; done
           found=$(find . -type f \( -name '*.so' -o -name '*.dylib' \) | wc -l)
           find . -type f | sort
-          [ "$found" -eq 4 ] || { echo "::error::expected 4 libraries, found $found"; exit 1; }
+          [ "$found" -eq 3 ] || { echo "::error::expected 3 libraries, found $found"; exit 1; }
       - uses: actions/upload-artifact@v4
         with:
           name: native-all-platforms

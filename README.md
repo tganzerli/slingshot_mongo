@@ -38,11 +38,13 @@ The app needs `libmongoc` where it runs:
 
 | Platform | Package | Series the pre-built library links |
 |---|---|---|
-| macOS | `brew install mongo-c-driver` | 2.x |
+| macOS (Apple silicon) | `brew install mongo-c-driver` | 2.x |
 | Ubuntu 24.04 / Debian | `apt install libmongoc-1.0-0` | 1.x |
 
 The pre-built Linux library targets Ubuntu 24.04. On a distribution that ships only `libmongoc` 2.x (Ubuntu 26.04
-and later), build the native library yourself (see below); the C code compiles against both series.
+and later), build the native library yourself (see below); the C code compiles against both series. There is no
+pre-built library for macOS on Intel: Homebrew no longer supports that platform, so build the native library
+yourself against a `libmongoc` you install there.
 
 ## Quickstart
 
@@ -101,7 +103,7 @@ The package needs `libnative_mongo`, a small C library that owns the pool. It is
 
 1. the path in `DART_DB_CONNECTOR_MONGO_NATIVE_LIB_PATH`, if set;
 2. next to the executable, and in `lib/` of a `dart build` bundle;
-3. the pre-built copy shipped in this package, for Linux and macOS on x64 and arm64;
+3. the pre-built copy shipped in this package, for Linux on x64 and arm64 and macOS on arm64;
 4. `/usr/local/lib/`;
 5. the current directory, then `build/` and `native/build/` of a local checkout.
 

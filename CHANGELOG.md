@@ -11,7 +11,8 @@ First public release.
 
 ### Added
 
-- Pre-built native library for Linux and macOS, x64 and arm64 (ABI 1.2).
+- Pre-built native library for Linux (x64, arm64) and macOS (arm64), ABI 1.2.
+  No pre-built copy for macOS on Intel: build it from `native/`.
 - `tool/check_native.dart` to check that the native library loads and matches
   the Dart side.
 - The integration tests read the connection string from `SLINGSHOT_MONGO_URI`.
