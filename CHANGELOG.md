@@ -5,6 +5,17 @@ All notable changes to this package are documented here. The format follows
 [semantic versioning](https://semver.org/). The native library `libnative_mongo`
 carries its own ABI version (`MAJOR.MINOR`), checked when it loads.
 
+## 0.1.1
+
+First release on pub.dev.
+
+### Fixed
+
+- The messages shown when the native library is missing or has an incompatible
+  ABI gave CMake paths of the development repository; they now give paths
+  relative to the package (`cmake -S native -B native/build`).
+- The README says how to point the package at a library built locally.
+
 ## 0.1.0
 
 First public release.

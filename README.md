@@ -124,7 +124,10 @@ Requires CMake ≥ 3.20, a C compiler, `pkg-config` and the `libmongoc` developm
 cmake -S native -B native/build && cmake --build native/build
 ```
 
-CMake looks for `libmongoc` 2.x first and falls back to 1.x.
+CMake looks for `libmongoc` 2.x first and falls back to 1.x. Run it in a clone of the repository, at the tag of
+the version you use, then copy `native/build/libnative_mongo.so` or `.dylib` to `/usr/local/lib/`, or to any
+stable path and point `DART_DB_CONNECTOR_MONGO_NATIVE_LIB_PATH` at it. Avoid building inside the pub cache:
+`dart pub cache clean` and upgrades remove it.
 
 ## Tests
 

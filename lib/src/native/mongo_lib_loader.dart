@@ -49,9 +49,7 @@ ffi.DynamicLibrary loadNativeMongo({
     packageName: 'slingshot_mongo',
     overridePath: overridePath,
     extraDevPaths: _devPaths,
-    buildHint: 'cmake -S packages/slingshot_mongo/native '
-        '-B packages/slingshot_mongo/native/build && '
-        'cmake --build packages/slingshot_mongo/native/build',
+    buildHint: 'cmake -S native -B native/build && cmake --build native/build',
   );
   if (checkAbi) {
     assertMongoAbiCompatible(

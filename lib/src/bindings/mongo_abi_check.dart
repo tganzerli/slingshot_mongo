@@ -7,7 +7,7 @@
 /// the symbol it calls and the numbers it expects.
 ///
 /// Part of the versioned ABI contract. Any change here must
-/// be paired with `packages/slingshot_mongo/native/include/native_mongo.h`.
+/// be paired with `native/include/native_mongo.h`.
 library;
 
 import 'dart:ffi' as ffi;
@@ -28,8 +28,7 @@ import 'package:slingshot/slingshot.dart';
       expectedMajor: expectedMajor,
       expectedMinor: expectedMinor,
       libraryLabel: 'libnative_mongo',
-      constantsHint: 'kExpectedMongoAbiMajor in '
-          'packages/slingshot_mongo/lib/src/bindings/'
-          '_mongo_abi_constants.dart',
-      buildHint: 'cmake --build packages/slingshot_mongo/native/build',
+      constantsHint:
+          'kExpectedMongoAbiMajor in lib/src/bindings/_mongo_abi_constants.dart',
+      buildHint: 'cmake --build native/build',
     );
