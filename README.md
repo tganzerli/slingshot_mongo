@@ -87,7 +87,7 @@ A complete example, with a typed repository, is in [`example/main.dart`](example
 
 ## Status
 
-`0.x`: the API is usable and tested against MongoDB 8, and may still change between minor versions. The native
+`0.x`: the API is usable and tested against MongoDB 8, and may still change between releases; the changelog says when. The native
 library carries its own ABI version, checked when it loads: a different MAJOR fails fast, and an older MINOR
 prints a warning.
 

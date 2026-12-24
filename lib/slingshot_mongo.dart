@@ -1,7 +1,7 @@
 /// MongoDB driver for Dart backends: `dart:ffi` over `libmongoc`.
 ///
-/// The API follows semantic versioning; while it is `0.x`, a minor version
-/// may still change it.
+/// While the package is `0.x` the API may still change between releases; the
+/// changelog says when.
 ///
 /// The vertical: a native thread/connection pool in C owns the `libmongoc`
 /// clients, each worker blocks on its own operation, and the completion comes

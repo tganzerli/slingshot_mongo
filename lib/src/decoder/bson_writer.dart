@@ -13,9 +13,13 @@
 /// reads one: lengths are reserved and patched once known, nested documents
 /// and arrays go into the same buffer, integers are written in place, and
 /// ASCII keys and strings are copied code unit by code unit (`utf8.encode`
-/// only runs for a string that is not ASCII). The bytes are identical to the
-/// previous writer's, which `test/bson_writer_differential_test.dart` checks
-/// against a frozen copy.
+/// only runs for a string that is not ASCII). For every document both accept,
+/// the bytes are identical to the previous writer's, which
+/// `test/bson_writer_differential_test.dart` checks against a frozen copy.
+///
+/// BSON gives no length for a key, which ends at the first NUL, nor for an
+/// [ObjectId], always 12 bytes. A key with a NUL or an [ObjectId] of another
+/// size would be read back as other fields, so both throw [ArgumentError].
 library;
 
 import 'dart:convert';
@@ -81,6 +85,10 @@ class BsonWriter {
       _head(b, 0x01, key, index);
       b.float64(value);
     } else if (value is ObjectId) {
+      final size = value.bytes.length;
+      if (size != 12) {
+        throw ArgumentError('ObjectId must have 12 bytes, got $size');
+      }
       _head(b, 0x07, key, index);
       b.bytes(value.bytes);
     } else if (value is DateTime) {
@@ -107,19 +115,19 @@ class BsonWriter {
       b.byte(0);
       b.patchInt32(start, b.length - start);
     } else {
-      throw ArgumentError('Unsupported BSON value type for key '
-          '"${key ?? index}": ${value.runtimeType}');
+      // The key may come from outside, so the message does not repeat it.
+      throw ArgumentError('Unsupported BSON value type: ${value.runtimeType}');
     }
   }
 
   static void _head(_Buf b, int type, String? key, int index) {
     b.byte(type);
     if (key != null) {
-      b.utf8Of(key);
+      b.cstring(key);
     } else {
       b.decimal(index);
+      b.byte(0); // cstring NUL
     }
-    b.byte(0); // cstring NUL
   }
 }
 
@@ -231,6 +239,32 @@ final class _Buf {
     _n = n;
     return len;
   }
+
+  /// Writes [key] as UTF-8 and its NUL terminator; refuses a NUL inside it.
+  void cstring(String key) {
+    final len = key.length;
+    _ensure(len + 1);
+    final b = _b;
+    var n = _n;
+    for (var i = 0; i < len; i++) {
+      final c = key.codeUnitAt(i);
+      if (c == 0) _nulInKey(i);
+      if (c >= 0x80) {
+        final nul = key.indexOf('\u0000', i);
+        if (nul >= 0) _nulInKey(nul);
+        bytes(utf8.encode(key));
+        byte(0);
+        return;
+      }
+      b[n++] = c;
+    }
+    b[n++] = 0;
+    _n = n;
+  }
+
+  // The key may come from outside, so the message does not repeat it.
+  static Never _nulInKey(int at) =>
+      throw ArgumentError('BSON key has a NUL character at index $at');
 
   Uint8List takeCopy() => _b.sublist(0, _n);
 

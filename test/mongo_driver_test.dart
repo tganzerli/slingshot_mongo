@@ -5,8 +5,10 @@
 library;
 
 import 'dart:ffi' as ffi;
+import 'dart:typed_data';
 
 import 'package:slingshot_mongo/src/bindings/mongo_binding.dart';
+import 'package:slingshot_mongo/src/decoder/bson_value.dart';
 import 'package:slingshot_mongo/src/mongo/mongo_bulk_result.dart';
 import 'package:slingshot_mongo/src/mongo/mongo_repository.dart';
 import 'package:slingshot_mongo/src/native/mongo_native_pool.dart';
@@ -254,6 +256,124 @@ void main() {
         expect(e.writeErrors.every((w) => w.code == 11000), isTrue);
       }
       expect(await people.count(), 5); // 2,4 pre-seeded + 1,3,5
+    });
+  });
+
+  test('a key or ObjectId that would escape its field is never sent', () async {
+    if (!reachable) {
+      markTestSkipped('MongoDB not reachable');
+      return;
+    }
+    await pool.withConnection((c) async {
+      final people = c.collection(_db, 'people');
+      await people.insertOne({'_id': 1, 'name': 'Ada'});
+      final bad = <Map<String, Object?>>[
+        {'nick\u0000\u0008admin\u0000\u0001\nz': null},
+        {'ref': ObjectId(Uint8List(13))},
+      ];
+      for (final doc in bad) {
+        for (final (name, op) in <(String, Future<Object?> Function())>[
+          ('insertOne', () async => people.insertOne(doc)),
+          (
+            'insertMany',
+            () async => people.insertMany([
+                  {'_id': 2},
+                  doc
+                ])
+          ),
+          ('find', () async => people.find(doc)),
+          ('findStream', () async => people.findStream(doc).toList()),
+          ('findChunks', () async => people.findChunks(doc).toList()),
+          (
+            'updateOne',
+            () async => people.updateOne({'_id': 1}, {r'$set': doc})
+          ),
+          ('deleteOne', () async => people.deleteOne(doc)),
+          ('count', () async => people.count(doc)),
+          (
+            'aggregate',
+            () async => people.aggregate([
+                  {r'$match': doc}
+                ])
+          ),
+        ]) {
+          await expectLater(op(), throwsArgumentError, reason: name);
+          // Nothing was sent: the connection is free and the data unchanged.
+          final all = await people.find({});
+          expect(
+              all.map((d) => d.toMap()),
+              [
+                {'_id': 1, 'name': 'Ada'}
+              ],
+              reason: name);
+        }
+      }
+    });
+  });
+
+  // The names cross to C as NUL-terminated strings: `people\0x` would reach
+  // the collection `people`.
+  test('a name with a NUL never reaches another collection', () async {
+    if (!reachable) {
+      markTestSkipped('MongoDB not reachable');
+      return;
+    }
+    await pool.withConnection((c) async {
+      final people = c.collection(_db, 'people');
+      await people.insertOne({'_id': 1, 'name': 'Ada'});
+      for (final (db, coll) in [
+        ('$_db\u0000x', 'people'),
+        (_db, 'people\u0000x'),
+        ('$_db\u0000', 'people'),
+        (_db, 'people\u0000'),
+      ]) {
+        final cut = c.collection(db, coll);
+        for (final (name, op) in <(String, Future<Object?> Function())>[
+          ('insertOne', () => cut.insertOne({'_id': 2})),
+          (
+            'insertMany',
+            () => cut.insertMany([
+                  {'_id': 3}
+                ])
+          ),
+          ('insertMany, empty', () => cut.insertMany([])),
+          ('find', () => cut.find({})),
+          ('findOne', () => cut.findOne({})),
+          ('findStream', () => cut.findStream({}).toList()),
+          ('findChunks', () => cut.findChunks({}).toList()),
+          (
+            'updateOne',
+            () => cut.updateOne({
+                  '_id': 1
+                }, {
+                  r'$set': {'name': 'Eve'}
+                })
+          ),
+          ('deleteOne', () => cut.deleteOne({'_id': 1})),
+          ('count', () => cut.count()),
+          ('aggregate', () => cut.aggregate([])),
+          if (db != _db) ('command', () => cut.command({'ping': 1})),
+        ]) {
+          // These two carry the collection inside the command, uncut, and the
+          // server refuses it.
+          final byServer =
+              db == _db && (name == 'count' || name == 'aggregate');
+          await expectLater(
+              op(),
+              byServer
+                  ? throwsA(isA<MongoOperationException>())
+                  : throwsArgumentError,
+              reason: name);
+          // The connection is free and the data unchanged.
+          final all = await people.find({});
+          expect(
+              all.map((d) => d.toMap()),
+              [
+                {'_id': 1, 'name': 'Ada'}
+              ],
+              reason: name);
+        }
+      }
     });
   });
 

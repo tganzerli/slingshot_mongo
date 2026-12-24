@@ -47,6 +47,20 @@ jobs:
           fi
           echo "no internal identifiers"
 
+      - name: Scan internal paths
+        run: |
+          set -uo pipefail
+          # Paths of the private repository (agent rules, the old native/c
+          # layout, vault wikilinks, native sources of drivers that are not
+          # public) mean nothing here. The loaders' native/c/build dev
+          # candidates are allowed.
+          PATTERN='\.agents/|native/c/(include|src)/|\[\[[a-z_-]+/[A-Za-z0-9_./-]+[]|]|(mysql|sqlite)_[a-z_]+\.(c|h)\b'
+          if git grep -nIE "$PATTERN" -- . ':!.github/workflows/leak-scan.yml'; then
+            echo "::error::internal path found in a tracked file"
+            exit 1
+          fi
+          echo "no internal paths"
+
       - name: Scan commit history
         run: |
           set -uo pipefail

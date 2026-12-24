@@ -14,7 +14,8 @@ import 'dart:typed_data';
 
 /// A 12-byte MongoDB ObjectId.
 class ObjectId {
-  /// The raw 12 bytes.
+  /// The raw 12 bytes. The size is checked when the id is sent, not here: any
+  /// other size throws [ArgumentError] then.
   final Uint8List bytes;
 
   const ObjectId(this.bytes);

@@ -8,11 +8,6 @@
 /// method (insertOne/find/updateOne/deleteOne/aggregate/count). That
 /// divergence is a place where the document model departs from the
 /// relational surface.
-///
-/// SECURITY: filters/documents are built from Dart values and encoded as
-/// BSON — there is no string interpolation and thus no query-injection
-/// surface analogous to SQL. This is a structural advantage of the document
-/// wire protocol.
 library;
 
 import 'dart:typed_data';
@@ -23,6 +18,11 @@ import '../native/mongo_native_pool.dart';
 import 'mongo_bulk_result.dart';
 
 /// Handle to a `db.coll` bound to one pooled [MongoConn].
+///
+/// SECURITY: an external `String` is plain data only as the value of a field
+/// (`{'name': s}`), not inside `$expr` or a pipeline. Never take a key, a
+/// filter, an update or a pipeline from outside: `{r'$ne': null}` where text
+/// was expected becomes an operator. Check the type of external data first.
 class MongoCollection {
   final MongoConn _conn;
   final String db;
@@ -98,7 +98,8 @@ class MongoCollection {
   /// batches as lists, one event per batch instead of per document.
   ///
   /// Drain or cancel the stream: while it is open, every other operation on
-  /// this connection throws [StateError]. Cancelling (or `break` in an
+  /// this connection throws [StateError], also inside an `await for` over it
+  /// and however few documents there are. Cancelling (or `break` in an
   /// `await for`) closes the server-side cursor. A paused, never-cancelled
   /// subscription holds the connection and the cursor.
   ///
@@ -146,7 +147,9 @@ class MongoCollection {
   /// Streams the documents matching [filter] as lists of up to [batchSize]
   /// documents, one event per batch. Same cursor, ownership and closing rules
   /// as [findStream]; it never emits an empty list. Each list is new and
-  /// stays valid after the next one arrives.
+  /// stays valid after the next one arrives. After a last list shorter than
+  /// [batchSize] the connection already takes other operations; do not count
+  /// on it, since a full one still throws.
   ///
   /// Use it to process a large result in batches with peak memory bounded by
   /// the batch; prefer [find] for the whole list and [findStream] for the

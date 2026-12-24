@@ -101,7 +101,8 @@ class MongoNativePool {
       this.binding, this._ptr, this._defaultAcquireTimeout, this.phaseSink);
 
   /// Spawns a `mongo_pool_t` with `maxSize` worker threads + clients from a
-  /// MongoDB [uri]. Throws [MongoNativePoolStartupException] on failure.
+  /// MongoDB [uri]. Throws [MongoNativePoolStartupException] on failure, and
+  /// [ArgumentError] if [uri] has a NUL character.
   factory MongoNativePool.create({
     required MongoBinding binding,
     required String uri,
@@ -110,6 +111,12 @@ class MongoNativePool {
     required Duration acquireTimeout,
     MongoOpPhaseSink? phaseSink,
   }) {
+    // It crosses to C as a NUL-terminated string: a NUL would drop the options
+    // after it, such as `tls=true`. The message does not repeat the URI, which
+    // may hold the password.
+    if (uri.contains('\u0000')) {
+      throw ArgumentError('the URI cannot contain a NUL character');
+    }
     final uriP = uri.toNativeUtf8();
     try {
       final ptr = binding.poolCreate(
@@ -157,8 +164,49 @@ class MongoConn {
   ffi.Pointer<ffi.Void> get ptr => _ptr;
   bool get isReleased => _released;
 
+  /// An operation was sent and Dart has not read its reply yet.
+  bool _busy = false;
+
+  /// The connection is on its way back to the pool (see [settle]).
+  bool _closing = false;
+  Completer<void>? _idle;
+
   void _checkLive() {
-    if (_released) throw StateError('MongoConn: already released');
+    if (_released || _closing) throw StateError('MongoConn: already released');
+  }
+
+  // The native slot frees up before Dart reads the reply, so a second
+  // operation sent in between would mix its reply with the first one's.
+  void _checkReady() {
+    _checkLive();
+    if (_busy) {
+      throw StateError('MongoConn: another operation is in progress on this '
+          'connection');
+    }
+  }
+
+  void _operationDone() {
+    _busy = false;
+    _idle?.complete();
+    _idle = null;
+  }
+
+  /// Prepares the connection for its next borrower: refuses new operations,
+  /// waits for the one in progress, frees the documents nobody read and
+  /// closes an open cursor. Never fails.
+  @internal
+  Future<void> settle() async {
+    if (_released) return; // through [release]: it may have a new borrower
+    _closing = true;
+    if (_busy) await (_idle = Completer<void>()).future;
+    _freePending();
+    if (!_cursorOpen) return;
+    try {
+      await _closeCursor();
+    } catch (_) {
+      // The C side closes a live cursor before the next op on this
+      // connection anyway; returning it must not fail.
+    }
   }
 
   // At most one cursor per connection (ABI 1.2). The C side would silently
@@ -174,11 +222,26 @@ class MongoConn {
   @visibleForTesting
   int debugCursorTraversals = 0;
 
+  /// The current chunk was not read to its end. A chunk that exhausted the
+  /// cursor outlives [hasOpenCursor], and the reply of another operation would
+  /// share the chain with it.
+  bool _unread = false;
+
   void _checkNoCursor() {
-    if (_cursorOpen) {
+    if (_cursorOpen || _unread) {
       throw StateError('MongoConn: a cursor stream (findStream or findChunks) '
           'is open on this connection; drain or cancel it before issuing '
           'another operation');
+    }
+  }
+
+  // The names cross to C as NUL-terminated strings: a NUL would cut the name
+  // and send the operation to another database or collection. The message does
+  // not repeat the name, which may come from outside.
+  static void _checkNames(String db, [String coll = '']) {
+    if (db.contains('\u0000') || coll.contains('\u0000')) {
+      throw ArgumentError(
+          'a database or collection name cannot contain a NUL character');
     }
   }
 
@@ -241,7 +304,7 @@ class MongoConn {
     } catch (_) {
       // The next op overwrites the chain head without freeing it, so the
       // rest of the chain goes now.
-      discardPending();
+      _freePending();
       rethrow;
     }
     return out;
@@ -259,8 +322,9 @@ class MongoConn {
   /// the matched documents.
   Future<List<BsonDocument>> find(String db, String coll, Uint8List filter,
       {Uint8List? opts, Duration timeout = Duration.zero}) async {
-    _checkLive();
+    _checkReady();
     _checkNoCursor();
+    _checkNames(db, coll);
     final sink = _pool.phaseSink;
     final sw = sink == null ? null : (Stopwatch()..start());
     final port = ReceivePort();
@@ -269,6 +333,7 @@ class MongoConn {
     final fP = _toNative(filter);
     final oP = (opts != null) ? _toNative(opts) : ffi.nullptr;
     try {
+      _busy = true;
       final dispatched = _b.submitFind(
           _ptr,
           dbP,
@@ -309,6 +374,7 @@ class MongoConn {
       malloc.free(fP);
       if (oP != ffi.nullptr) malloc.free(oP);
       port.close();
+      _operationDone();
     }
   }
 
@@ -330,13 +396,15 @@ class MongoConn {
       String coll,
       Uint8List buf,
       Duration timeout) async {
-    _checkLive();
+    _checkReady();
     _checkNoCursor();
+    _checkNames(db, coll);
     final port = ReceivePort();
     final dbP = db.toNativeUtf8();
     final collP = coll.toNativeUtf8();
     final bP = _toNative(buf);
     try {
+      _busy = true;
       final dispatched = submit(_ptr, dbP, collP, bP, buf.length,
           port.sendPort.nativePort, timeout.inMilliseconds);
       if (dispatched != 1) {
@@ -350,6 +418,7 @@ class MongoConn {
       malloc.free(collP);
       malloc.free(bP);
       port.close();
+      _operationDone();
     }
   }
 
@@ -357,14 +426,16 @@ class MongoConn {
   Future<BsonDocument> updateOne(
       String db, String coll, Uint8List selector, Uint8List update,
       {Duration timeout = Duration.zero}) async {
-    _checkLive();
+    _checkReady();
     _checkNoCursor();
+    _checkNames(db, coll);
     final port = ReceivePort();
     final dbP = db.toNativeUtf8();
     final collP = coll.toNativeUtf8();
     final sP = _toNative(selector);
     final uP = _toNative(update);
     try {
+      _busy = true;
       final dispatched = _b.submitUpdateOne(
           _ptr,
           dbP,
@@ -387,6 +458,7 @@ class MongoConn {
       malloc.free(sP);
       malloc.free(uP);
       port.close();
+      _operationDone();
     }
   }
 
@@ -398,8 +470,9 @@ class MongoConn {
   Future<BulkWriteResult> insertMany(
       String db, String coll, List<Uint8List> docs,
       {bool ordered = true, Duration timeout = Duration.zero}) async {
-    _checkLive();
+    _checkReady();
     _checkNoCursor();
+    _checkNames(db, coll);
     if (docs.isEmpty) return const BulkWriteResult(insertedCount: 0);
 
     final sink = _pool.phaseSink;
@@ -415,6 +488,7 @@ class MongoConn {
     final collP = coll.toNativeUtf8();
     final bP = _toNative(blob);
     try {
+      _busy = true;
       final dispatched = _b.submitInsertMany(
           _ptr,
           dbP,
@@ -466,6 +540,7 @@ class MongoConn {
       malloc.free(collP);
       malloc.free(bP);
       port.close();
+      _operationDone();
     }
   }
 
@@ -487,12 +562,14 @@ class MongoConn {
   /// Runs a database [command] (BSON). Returns the reply document.
   Future<BsonDocument> command(String db, Uint8List command,
       {Duration timeout = Duration.zero}) async {
-    _checkLive();
+    _checkReady();
     _checkNoCursor();
+    _checkNames(db);
     final port = ReceivePort();
     final dbP = db.toNativeUtf8();
     final cP = _toNative(command);
     try {
+      _busy = true;
       final dispatched = _b.submitCommand(_ptr, dbP, cP, command.length,
           port.sendPort.nativePort, timeout.inMilliseconds);
       if (dispatched != 1) {
@@ -505,6 +582,7 @@ class MongoConn {
       malloc.free(dbP);
       malloc.free(cP);
       port.close();
+      _operationDone();
     }
   }
 
@@ -512,13 +590,15 @@ class MongoConn {
   /// chunk of up to [chunkDocs] documents, to be read with [pollOne]. Returns
   /// true if the cursor was exhausted within that chunk. [opts] should carry
   /// `batchSize == chunkDocs`, so that one [cursorNext] costs at most one
-  /// getMore.
+  /// getMore. Until [pollOne] returns null or [discardPending] runs, the
+  /// connection refuses other operations, even with the cursor exhausted.
   Future<bool> cursorOpen(String db, String coll, Uint8List filter,
       {Uint8List? opts,
       required int chunkDocs,
       Duration timeout = Duration.zero}) async {
-    _checkLive();
+    _checkReady();
     _checkNoCursor();
+    _checkNames(db, coll);
     if (chunkDocs <= 0) {
       throw ArgumentError.value(chunkDocs, 'chunkDocs', 'must be positive');
     }
@@ -529,6 +609,7 @@ class MongoConn {
     final fP = _toNative(filter);
     final oP = (opts != null) ? _toNative(opts) : ffi.nullptr;
     try {
+      _busy = true;
       final dispatched = _b.submitCursorOpen(
           _ptr,
           dbP,
@@ -551,6 +632,7 @@ class MongoConn {
       malloc.free(fP);
       if (oP != ffi.nullptr) malloc.free(oP);
       port.close();
+      _operationDone();
     }
   }
 
@@ -558,11 +640,12 @@ class MongoConn {
   /// was exhausted within it. Drain or [discardPending] the current chunk
   /// first.
   Future<bool> cursorNext({Duration timeout = Duration.zero}) async {
-    _checkLive();
+    _checkReady();
     if (!_cursorOpen) throw StateError('MongoConn: no open cursor');
     debugCursorTraversals++;
     final port = ReceivePort();
     try {
+      _busy = true;
       final dispatched = _b.submitCursorNext(
           _ptr, port.sendPort.nativePort, timeout.inMilliseconds);
       if (dispatched != 1) {
@@ -572,16 +655,23 @@ class MongoConn {
       return _settleCursor(await port.first as int);
     } finally {
       port.close();
+      _operationDone();
     }
   }
 
-  /// Closes the open cursor, if any (the server-side cursor is killed).
+  /// Closes the open cursor, if any (the server-side cursor is killed). Does
+  /// nothing once [settle] started: it closes the cursor itself.
   Future<void> cursorClose({Duration timeout = Duration.zero}) async {
-    _checkLive();
-    if (!_cursorOpen) return;
+    if (_closing || !_cursorOpen) return;
+    _checkReady();
+    await _closeCursor(timeout: timeout);
+  }
+
+  Future<void> _closeCursor({Duration timeout = Duration.zero}) async {
     debugCursorTraversals++;
     final port = ReceivePort();
     try {
+      _busy = true;
       final dispatched = _b.submitCursorClose(
           _ptr, port.sendPort.nativePort, timeout.inMilliseconds);
       if (dispatched != 1) {
@@ -592,6 +682,7 @@ class MongoConn {
     } finally {
       _cursorOpen = false;
       port.close();
+      _operationDone();
     }
   }
 
@@ -612,6 +703,7 @@ class MongoConn {
   // destroyed it after the final chunk; ok: it is still open.
   bool _settleCursor(int code) {
     _cursorOpen = code == MongoWorkerPortCode.ok;
+    _unread = code != MongoWorkerPortCode.aborted;
     if (code == MongoWorkerPortCode.aborted) _throwLast();
     return code == MongoWorkerPortCode.okExhausted;
   }
@@ -620,19 +712,31 @@ class MongoConn {
   /// node, or returns null at the end of the chunk. Decoding one at a time is
   /// what keeps the first document from waiting on the whole chunk.
   BsonDocument? pollOne() {
+    _checkLive();
     final r = _b.pollResult(_ptr);
-    if (r == ffi.nullptr) return null;
+    if (r == ffi.nullptr) {
+      _unread = false;
+      return null;
+    }
     return _takeDoc(r);
   }
 
   /// Frees the rest of the current chunk without decoding it (a stream
-  /// cancelled mid-chunk).
+  /// cancelled mid-chunk). Does nothing once the chunk was read or the
+  /// connection released: what is pending then is the reply of another
+  /// operation, or belongs to the next borrower.
   void discardPending() {
+    if (_released || !_unread) return;
+    _freePending();
+  }
+
+  void _freePending() {
     for (var r = _b.pollResult(_ptr);
         r != ffi.nullptr;
         r = _b.pollResult(_ptr)) {
       _b.clearResult(r);
     }
+    _unread = false;
   }
 
   void release() {

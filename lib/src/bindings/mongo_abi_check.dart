@@ -14,6 +14,12 @@ import 'dart:ffi' as ffi;
 
 import 'package:slingshot/slingshot.dart';
 
+/// Rebuild command shown in the ABI and missing-library messages. Relative
+/// to the package root: `native/build` does not exist before the configure
+/// step, so the build step alone fails on a fresh install.
+const String mongoBuildHint = 'from the package root: '
+    'cmake -S native -B native/build && cmake --build native/build';
+
 /// Reads `native_mongo_abi_version()` from [lib] and compares against the
 /// expected major/minor. Throws [StateError] on MAJOR mismatch. Returns a
 /// `(major, minor)` record of the linked library.
@@ -30,5 +36,5 @@ import 'package:slingshot/slingshot.dart';
       libraryLabel: 'libnative_mongo',
       constantsHint:
           'kExpectedMongoAbiMajor in lib/src/bindings/_mongo_abi_constants.dart',
-      buildHint: 'cmake --build native/build',
+      buildHint: mongoBuildHint,
     );

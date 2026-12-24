@@ -80,22 +80,16 @@ class MongoPooledConnection {
   /// The low-level typed connection (for driver internals / advanced use).
   MongoConn get raw => _conn;
 
-  /// Returns the connection to the pool. Idempotent. A cursor stream
-  /// (findStream or findChunks) abandoned on this connection (paused and
-  /// never cancelled) is closed first, so the next borrower does not inherit
-  /// its cursor.
+  /// Returns the connection to the pool. Idempotent. An operation in progress
+  /// is waited for first, for as long as it runs; later ones throw
+  /// [StateError]. A cursor stream (findStream or findChunks) still open on
+  /// this connection is closed, so the next borrower does not inherit its
+  /// cursor; reading on from it throws [StateError].
   Future<void> release() async {
     if (_released) return;
     _released = true;
-    if (_conn.hasOpenCursor) {
-      _conn.discardPending();
-      try {
-        await _conn.cursorClose();
-      } catch (_) {
-        // The C side closes a live cursor before the next op on this
-        // connection anyway; returning it must not fail.
-      }
-    }
+    await _conn.settle();
+    // The native pool outlives every borrow.
     _conn.release();
     _pool._afterRelease();
   }
@@ -117,6 +111,9 @@ class MongoConnectionPool {
   final Queue<Completer<void>> _waiters = Queue();
   bool _closed = false;
 
+  /// Completes once the native pool is destroyed (set by [close]).
+  Completer<void>? _drained;
+
   /// Default constructor — resolves the FFI binding from the per-isolate
   /// `MongoSharedBinding` singleton.
   MongoConnectionPool(this.config) : _binding = MongoSharedBinding.instance();
@@ -134,7 +131,8 @@ class MongoConnectionPool {
   @internal
   MongoNativePool? get nativePool => _nativePool;
 
-  /// Spawns the native pool (`mongo_pool_create`). Idempotent.
+  /// Spawns the native pool (`mongo_pool_create`). Idempotent. Throws
+  /// [ArgumentError] if the URI has a NUL character.
   Future<void> start() async {
     if (_closed) throw StateError('Pool is closed');
     if (_nativePool != null) return;
@@ -157,7 +155,9 @@ class MongoConnectionPool {
       throw StateError('Pool not started — call start() first');
     }
 
-    if (_inUse >= config.maxSize) {
+    if (_inUse < config.maxSize) {
+      _inUse++;
+    } else {
       final completer = Completer<void>();
       _waiters.add(completer);
       final timer = Timer(config.acquireTimeout, () {
@@ -168,16 +168,26 @@ class MongoConnectionPool {
         }
       });
       try {
+        // On success `_afterRelease` handed this call its unit of `_inUse`.
         await completer.future;
+      } finally {
         timer.cancel();
-      } catch (_) {
-        timer.cancel();
-        rethrow;
       }
     }
 
-    _inUse++;
-    final conn = pool.acquire(timeout: Duration.zero);
+    // From here this call owns one unit of `_inUse`: `close()` waits for it, so
+    // every exit without a connection gives it back.
+    if (_closed) {
+      _returnSlot();
+      throw StateError('Pool is closed');
+    }
+    final MongoConn conn;
+    try {
+      conn = pool.acquire(timeout: Duration.zero);
+    } on Object {
+      _returnSlot();
+      rethrow;
+    }
     return MongoPooledConnection._(conn, this);
   }
 
@@ -241,20 +251,51 @@ class MongoConnectionPool {
   }
 
   void _afterRelease() {
-    _inUse--;
-    if (_waiters.isNotEmpty) {
+    if (!_closed && _waiters.isNotEmpty) {
+      // Hand the unit to the oldest waiter: `_inUse` stays put, so a newcomer
+      // cannot take the connection before the waiter resumes.
       _waiters.removeFirst().complete();
+      return;
     }
+    _returnSlot();
   }
 
-  /// Closes the pool (`mongo_pool_destroy`). New `acquire()` calls throw.
-  Future<void> close() async {
-    if (_closed) return;
-    _closed = true;
-    while (_waiters.isNotEmpty) {
-      _waiters.removeFirst().completeError(StateError('Pool is closed'));
-    }
+  void _returnSlot() {
+    _inUse--;
+    if (_closed && _inUse == 0) _destroyNative();
+  }
+
+  void _destroyNative() {
     _nativePool?.destroy();
     _nativePool = null;
+    _drained!.complete();
+  }
+
+  /// Closes the pool. New `acquire()` calls and pending waiters fail with
+  /// [StateError].
+  ///
+  /// The native pool is destroyed once every borrowed connection came back,
+  /// never before: a connection still in use would point to freed memory. If
+  /// one is still out after [timeout], throws [TimeoutException] and leaves the
+  /// destroy to the last release. Idempotent.
+  ///
+  /// Awaiting it while holding a connection, as inside [withConnection], or
+  /// with a paused [findStream] or [findChunks] never cancelled, ends in that
+  /// timeout.
+  Future<void> close({Duration timeout = const Duration(seconds: 5)}) async {
+    if (!_closed) {
+      _closed = true;
+      _drained = Completer<void>();
+      while (_waiters.isNotEmpty) {
+        _waiters.removeFirst().completeError(StateError('Pool is closed'));
+      }
+      if (_inUse == 0) _destroyNative();
+    }
+    await _drained!.future.timeout(
+      timeout,
+      onTimeout: () => throw TimeoutException(
+          'MongoConnectionPool.close: $_inUse connection(s) still borrowed',
+          timeout),
+    );
   }
 }
